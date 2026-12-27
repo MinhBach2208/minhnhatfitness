@@ -1,3 +1,8 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const SUPABASE_URL = "https://tdwwnpbviixvbcfjmfwg.supabase.co";
+const SUPABASE_KEY = "sb_publishable_cte37ukBMwcDVtI7EKansw_KHqf7_-w";
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const $=s=>document.querySelector(s), E=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])),uid=()=>crypto.randomUUID();
 const tz="Asia/Ho_Chi_Minh", nowDay=()=>new Intl.DateTimeFormat("en-CA",{timeZone:tz}).format(new Date()),nowTime=()=>new Intl.DateTimeFormat("en-GB",{hour:"2-digit",minute:"2-digit",hourCycle:"h23",timeZone:tz}).format(new Date());
@@ -5,60 +10,116 @@ const dt=s=>new Date(s+"T12:00:00Z"),shift=(s,n)=>new Date(+dt(s)+n*86400000).to
 const routines={pull:"Pull + Legs",push:"Push + Legs",abs:"Bụng"},focus={pull:"Lưng · Chân · Tay trước",push:"Ngực · Chân · Tay sau",abs:"Cơ bụng"},mealTypes=["Bữa sáng","Bữa trưa","Bữa tối"],modes=["Meal đủ","Meal nhịn","PSMF"],sports=["Tennis","Bóng đá","Đạp xe","Chạy bộ","Bơi"];
 const opts={traps:["Low Row","Chest-Supported T-Bar Row"],legs:["Đùi trước + đùi sau","Chỉ Squat"],front:["Leg Press","Leg Extension"],back:["Seated Leg Curl","Lying Leg Curl","Standing Leg Curl"],fly:["Pec Deck","Incline Chest Fly"],incline:["Incline Dumbbell Press","Incline Machine Chest Press"],abs:["Crunch","Leg Raise","Tập bụng riêng"]};
 const blank=()=>({plan:"",sessions:[],meals:[],mode:"",steps:null,sports:[],checks:[]}),K=()=>days[date]||blank();
-let date=nowDay(),tab="home",days={},ready=false,issue="",dlg="",activeId="",openLift=0,chosen="pull",settings={},mealId="",photoId="",newImage=null,metric="kg",filterName="Single-Arm High Row",photoUrls={};
-const root=$("#view"),modal=$("#modal"),body=$("#dialogBody"),tabs={home:"Tổng quan",workout:"Lịch tập",meals:"Bữa ăn",activity:"Vận động",progress:"Tiến bộ"};
-function toast(s){$("#toast").textContent=s;clearTimeout(toast.t);toast.t=setTimeout(()=>$("#toast").textContent="",2200)}
-function status(){const n=$("#status");n.innerHTML=issue?`${E(issue)}`:"";}
 
-function openPhotoDB(){
-  return new Promise((resolve,reject)=>{
-    const req=indexedDB.open("fitlog-photos",1);
-    req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains("photos"))db.createObjectStore("photos");};
-    req.onsuccess=()=>resolve(req.result);
-    req.onerror=()=>reject(req.error);
-  });
+let date=nowDay(),tab="home",days={},queue={},scope="",user=null,authChecked=false,ready=false,busy=false,issue="",delayed,dlg="",activeId="",openLift=0,chosen="pull",settings={},mealId="",photoId="",newImage=null,metric="kg",filterName="Single-Arm High Row",photoUrls={};
+const root=$("#view"),modal=$("#modal"),body=$("#dialogBody"),tabs={home:"Tổng quan",workout:"Lịch tập",meals:"Bữa ăn",activity:"Vận động",progress:"Tiến bộ"};
+const googleSvg=`<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.2.8 3.9 1.5l2.7-2.6C16.9 3.2 14.7 2.2 12 2.2 6.6 2.2 2.2 6.6 2.2 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.6-.1-1.1-.2-2H12z"/></svg>`;
+
+function toast(s){$("#toast").textContent=s;clearTimeout(toast.t);toast.t=setTimeout(()=>$("#toast").textContent="",2200)}
+function status(){const n=$("#status");n.innerHTML=issue?`${E(issue)} ${btn("retry","Thử lại","light")}`:"";}
+function cache(){if(scope)try{localStorage.setItem("fitlog:"+scope,JSON.stringify({days,queue}));}catch{issue="Bộ nhớ máy đã đầy. Giữ trang mở đến khi đồng bộ xong.";status()}}
+
+function renderAuthBox(){
+  const box=$("#authBox");
+  if(!authChecked){box.innerHTML="";return;}
+  if(!user){box.innerHTML=`<button class="btn dark" data-act="signin">Đăng nhập</button>`;return;}
+  const name=user.user_metadata?.full_name||user.email||"Tài khoản";
+  const avatar=user.user_metadata?.avatar_url||"";
+  box.innerHTML=`<div class="auth-pill">${avatar?`<img src="${E(avatar)}" alt="" referrerpolicy="no-referrer">`:""}<span class="auth-name">${E(name)}</span><button class="icon" data-act="signout" title="Đăng xuất">Thoát</button></div>`;
 }
-async function savePhotoBlob(id,blob){
-  const db=await openPhotoDB();
-  await new Promise((resolve,reject)=>{
-    const tx=db.transaction("photos","readwrite");
-    tx.objectStore("photos").put(blob,id);
-    tx.oncomplete=()=>resolve();
-    tx.onerror=()=>reject(tx.error);
+
+async function signInGoogle(){
+  const {error}=await sb.auth.signInWithOAuth({
+    provider:"google",
+    options:{redirectTo:window.location.origin+window.location.pathname}
   });
-  if(photoUrls[id])URL.revokeObjectURL(photoUrls[id]);
-  photoUrls[id]=URL.createObjectURL(blob);
+  if(error)toast("Chưa mở được đăng nhập Google: "+error.message);
 }
+
+async function signOut(){
+  await flush();
+  await sb.auth.signOut();
+  user=null;scope="";days={};queue={};photoUrls={};ready=false;issue="";
+  status();render();toast("Đã đăng xuất");
+}
+
+const photoPath=(d,id)=>`${scope}/${d}/${id}.jpg`;
+const photoURL=(d,id)=>photoUrls[photoPath(d,id)]||"";
+
 async function hydratePhotos(){
-  try{
-    const db=await openPhotoDB();
-    const tx=db.transaction("photos","readonly");
-    const store=tx.objectStore("photos");
-    const keys=await new Promise((resolve,reject)=>{const r=store.getAllKeys();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-    if(!keys.length)return;
-    await Promise.all(keys.map(k=>new Promise(resolve=>{
-      const r=store.get(k);
-      r.onsuccess=()=>{if(r.result&&!photoUrls[k])photoUrls[k]=URL.createObjectURL(r.result);resolve();};
-      r.onerror=()=>resolve();
-    })));
-    render();
-  }catch{}
+  if(!user||!scope)return;
+  const paths=[];
+  for(const [d,v] of Object.entries(days)){
+    for(const m of v.meals||[]){
+      if(m.photo){
+        const p=photoPath(d,m.photo);
+        if(!photoUrls[p])paths.push(p);
+      }
+    }
+  }
+  if(!paths.length)return;
+  const {data,error}=await sb.storage.from("meal-photos").createSignedUrls(paths,3600);
+  if(error||!data)return;
+  let updated=false;
+  for(const item of data){
+    if(item.signedUrl&&item.path){photoUrls[item.path]=item.signedUrl;updated=true;}
+  }
+  if(updated)render();
 }
-const photoURL=(d,id)=>photoUrls[id]||"";
 
 async function load(){
-  try{const raw=localStorage.getItem("fitlog:days");if(raw)days=JSON.parse(raw)||{};}catch{days={};}
-  ready=true;issue="";status();render();void hydratePhotos();
+  if(!user){ready=false;render();return;}
+  const who=user.id;
+  if(scope!==who){
+    scope=who;days={};queue={};photoUrls={};
+    try{const c=JSON.parse(localStorage.getItem("fitlog:"+scope));if(c){days=c.days||{};queue=c.queue||{};}}catch{}
+  }
+  ready=true;render();
+  try{
+    const {data,error}=await sb.from("fitlog_days").select("day,data");
+    if(error)throw error;
+    for(const row of data||[]){
+      if(!queue[row.day])days[row.day]=row.data;
+    }
+    issue="";cache();status();render();
+    void hydratePhotos();
+    void flush();
+  }catch{
+    issue="Chưa đồng bộ được với máy chủ. Dữ liệu đang lưu trên máy.";status();
+  }
 }
+
 function save(){
-  if(!ready)return;
-  try{localStorage.setItem("fitlog:days",JSON.stringify(days));issue="";}
-  catch{issue="Bộ nhớ trình duyệt đã đầy.";}
-  status();
+  if(!ready||!user)return;
+  queue[date]=uid();cache();clearTimeout(delayed);delayed=setTimeout(flush,300);
 }
-function edit(fn){if(!ready){toast("Đang mở nhật ký…");return false}let d=days[date]??=blank();fn(d);save();return true}
-window.addEventListener("online",()=>{void garminRefresh();});
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&!dlg){void garminRefresh()}});
+
+async function flush(){
+  if(busy||!ready||!user)return;
+  const pending=Object.keys(queue);
+  if(!pending.length)return;
+  busy=true;
+  try{
+    for(const d of pending){
+      const tag=queue[d];
+      const {error}=await sb.from("fitlog_days").upsert(
+        {user_id:user.id,day:d,data:days[d],updated_at:new Date().toISOString()},
+        {onConflict:"user_id,day"}
+      );
+      if(error)throw error;
+      if(queue[d]===tag)delete queue[d];
+      cache();
+    }
+    issue="";status();
+    if(Object.keys(queue).length)setTimeout(flush,0);
+  }catch{
+    issue="Bản nháp đang ở trên máy. Kết nối lại để đồng bộ.";status();
+  }finally{busy=false;}
+}
+
+function edit(fn){if(!user){toast("Đăng nhập Google để lưu lịch trình riêng");return false}if(!ready){toast("Đang mở nhật ký…");return false}let d=days[date]??=blank();fn(d);save();return true}
+window.addEventListener("online",()=>{if(user){ready?flush():load();}void garminRefresh();});
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&!busy&&!dlg&&user){load();void garminRefresh()}});
 const btn=(action,label,style="light",val="")=>`<button class="btn ${style}" data-act="${action}" data-val="${E(val)}">${E(label)}</button>`;
 const chip=(act,label,val,on=false)=>`<button class="pill ${on?"on":""}" data-act="${act}" data-val="${E(val)}">${E(label)}</button>`;
 const sel=(name,label,list,v)=>`<label class="field">${E(label)}<select data-choice="${name}">${list.map(x=>`<option ${x===v?"selected":""}>${E(x)}</option>`).join("")}</select></label>`;
@@ -127,11 +188,21 @@ function activity(){
 }
 function archives(type){let a=Object.keys(days).sort().reverse().filter(d=>type==="meals"?days[d].meals.length:type==="activity"?days[d].sports.length||days[d].steps!=null:days[d].sessions.length);return card(head(type==="meals"?"Lịch sử ăn uống":type==="activity"?"Lịch sử vận động":"Lịch sử tập")+`<div class="history">${a.length?a.map(d=>`<details><summary>${E(full(d))}</summary>${type==="meals"?days[d].meals.map(m=>mealRow(m,d)).join(""):type==="activity"?`${nf(days[d].steps)} bước · ${days[d].sports.map(s=>E(s.name)+" "+s.minutes+" phút").join(", ")} ${btn("day","Xem ngày","light",d)}`:days[d].sessions.map(w=>btn("historyLog",routines[w.type]+" · "+done(w).length+" set","light",d+"|"+w.id)).join("")}</details>`).join(""):empty("Chưa có dữ liệu.")}</div>`)}
 function modePanel(){const d=K();const prev=days[shift(date,-1)]?.meals.map(m=>m.time).sort().at(-1),first=d.meals.map(m=>m.time).sort()[0],minutes=t=>Number(t.slice(0,2))*60+Number(t.slice(3)),gap=prev&&first?1440-minutes(prev)+minutes(first):null;return card(head("Kiểu ăn trong ngày")+`<div class="actions">${modes.map(m=>chip("mode",m,m,d.mode===m)).join("")}</div><p class="sub">${d.mode==="Meal đủ"?"Sáng và trưa ghi bữa protein cùng rau. Bữa tối tùy chọn.":d.mode==="PSMF"?"Ba bữa protein cùng rau. Có thêm mục magie trong nhắc bổ sung.":d.mode==="Meal nhịn"?(gap!=null?`Cách hai bữa ${Math.floor(gap/60)} giờ ${gap%60} phút (${prev} → ${first}). `:"Ghi giờ bữa cuối hôm trước và bữa đầu hôm nay. ")+"Mốc cá nhân 16–18 giờ.":""}</p>`)}
-function render(){const d=K(),nav=Object.entries(tabs).map(([k,v])=>`<button data-tab="${k}" class="navbtn ${tab===k?"on":""}">${v}</button>`).join("");$("#nav").innerHTML=nav;$("#mobile").innerHTML=nav;$("#date").value=date;$("#dateText").textContent="▦  "+(date===nowDay()?"Hôm nay":short(date))+"  ﹀";
-const sets=d.sessions.flatMap(done),hero=`<section class="hero"><div class="eyebrow">${full(date)}</div><h1>Nhật ký<br><em>tập luyện.</em></h1><div class="actions">${btn("begin",d.sessions.some(w=>!w.finished)?"▶  Tiếp tục tập":"▶  Bắt đầu tập","")}${btn("meal","Ghi bữa ăn","glass")}</div></section>`;
-const stats=`<div class="stats">${[["✓","Set đã tập",sets.length,"set","workout"],["▱","Tổng volume",nf(vol(sets)),"kg","progress"],["◷","Bữa đã ghi",new Set(d.meals.map(m=>m.type)).size,"/ 3 bữa","meals"],["〽","Số bước",(garminDataByDate[date]?.steps ?? d.steps)==null?"—":nf(garminDataByDate[date]?.steps ?? d.steps),"bước","activity"]].map(([i,t,v,u,k])=>`<button class="metric" data-tab="${k}"><span class="tile">${i}</span><span><small>${t}</small><strong>${v} <em>${u}</em></strong></span></button>`).join("")}</div>`;
-root.innerHTML=(tab==="home"?hero+stats+`<h2 class="title">Nhật ký ${date===nowDay()?"hôm nay":short(date)}</h2>`:`<div class="small">${full(date)}</div><h2 class="title">${tabs[tab]}</h2>`)+`<div class="grid">${tab==="home"?week()+workoutCard()+meals()+activity()+reminders():tab==="workout"?week()+workoutCard()+archives("workout"):tab==="meals"?modePanel()+meals()+reminders()+archives("meals"):tab==="activity"?activity()+archives("activity"):progress()}</div>`;}
 
+function render(){
+  renderAuthBox();
+  const nav=Object.entries(tabs).map(([k,v])=>`<button data-tab="${k}" class="navbtn ${tab===k?"on":""}">${v}</button>`).join("");
+  $("#nav").innerHTML=nav;$("#mobile").innerHTML=nav;$("#date").value=date;$("#dateText").textContent="▦  "+(date===nowDay()?"Hôm nay":short(date))+"  ﹀";
+  if(!authChecked){root.innerHTML=`<div class="login-wrap"><div class="login-card"><p>Đang kiểm tra tài khoản…</p></div></div>`;return;}
+  if(!user){
+    root.innerHTML=`<section class="hero"><div class="eyebrow">${full(date)}</div><h1>Nhật ký<br><em>tập luyện.</em></h1><p style="max-width:460px;margin:0 0 18px;opacity:.92">Đăng nhập bằng Google để tạo lịch trình riêng và tự động lưu toàn bộ tiến trình tập luyện, bữa ăn trên mọi thiết bị.</p><div class="actions"><button class="btn" data-act="signin">${googleSvg} Tiếp tục với Google</button></div></section>`;
+    return;
+  }
+  const d=K();
+  const sets=d.sessions.flatMap(done),hero=`<section class="hero"><div class="eyebrow">${full(date)}</div><h1>Nhật ký<br><em>tập luyện.</em></h1><div class="actions">${btn("begin",d.sessions.some(w=>!w.finished)?"▶  Tiếp tục tập":"▶  Bắt đầu tập","")}${btn("meal","Ghi bữa ăn","glass")}</div></section>`;
+  const stats=`<div class="stats">${[["✓","Set đã tập",sets.length,"set","workout"],["▱","Tổng volume",nf(vol(sets)),"kg","progress"],["◷","Bữa đã ghi",new Set(d.meals.map(m=>m.type)).size,"/ 3 bữa","meals"],["〽","Số bước",(garminDataByDate[date]?.steps ?? d.steps)==null?"—":nf(garminDataByDate[date]?.steps ?? d.steps),"bước","activity"]].map(([i,t,v,u,k])=>`<button class="metric" data-tab="${k}"><span class="tile">${i}</span><span><small>${t}</small><strong>${v} <em>${u}</em></strong></span></button>`).join("")}</div>`;
+  root.innerHTML=(tab==="home"?hero+stats+`<h2 class="title">Nhật ký ${date===nowDay()?"hôm nay":short(date)}</h2>`:`<div class="small">${full(date)}</div><h2 class="title">${tabs[tab]}</h2>`)+`<div class="grid">${tab==="home"?week()+workoutCard()+meals()+activity()+reminders():tab==="workout"?week()+workoutCard()+archives("workout"):tab==="meals"?modePanel()+meals()+reminders()+archives("meals"):tab==="activity"?activity()+archives("activity"):progress()}</div>`;
+}
 
 function progress(){let names=[...new Set(["Single-Arm High Row","Chest-Supported Row","Linear Bent-Over Row","Flat Bench Press","Squat","Biceps Curl","Triceps Pushdown",...Object.values(opts).flat().filter(s=>!["Chỉ Squat","Đùi trước + đùi sau","Tập bụng riêng"].includes(s)),...sessions().flatMap(e=>e.w.lifts.map(l=>l.name))])].sort();const h=historySets(filterName),sets=h.flatMap(r=>r.sets),best=sets.slice().sort((a,b)=>val(b.kg)-val(a.kg)||val(b.reps)-val(a.reps))[0];const points={};for(const r of h){const v=metric==="volume"?vol(r.sets):Math.max(...r.sets.map(s=>val(s[metric])));points[r.d]=metric==="volume"?(points[r.d]||0)+v:Math.max(points[r.d]||0,v)}
 const a=Object.entries(points),max=Math.max(1,...Object.values(points)),x=i=>40+(a.length===1?.5:i/(a.length-1))*480,y=v=>140-v/max*110,unit=metric==="reps"?"rep":"kg";return card(head("Kỷ lục cá nhân")+sel("exercise","Bài tập",names,filterName)+`<small>PR đến ${short(date)}</small><div class="num">${best?nf(val(best.kg))+" kg × "+best.reps+" rep":"Chưa ghi nhận"}</div>`)+card(head("Tiến bộ từng bài")+`<div class="seg">${[["kg","Mức tạ"],["reps","Rep"],["volume","Volume"]].map(([k,t])=>`<button data-act="metric" data-val="${k}" class="${metric===k?"on":""}">${t}</button>`).join("")}</div>`+(a.length?`<svg class="chart" viewBox="0 0 560 180" role="img" aria-label="Biểu đồ ${E(filterName)}">${[0,.5,1].map(f=>`<path d="M40 ${y(f*max)} H520" stroke="#dfe3d7"/><text x="2" y="${y(f*max)+4}">${nf(f*max)}</text>`).join("")}<polyline fill="none" stroke="#698730" stroke-width="3" points="${a.map(([,v],i)=>x(i)+","+y(v)).join(" ")}"/>${a.map(([d,v],i)=>`<circle cx="${x(i)}" cy="${y(v)}" r="4" fill="#5d7929"><title>${short(d)} · ${nf(v)} ${unit}</title></circle>`).join("")}<text x="25" y="165">${short(a[0][0])}</text><text x="485" y="165">${short(a.at(-1)[0])}</text></svg><div class="history">${a.slice().reverse().map(([d,v])=>`<div class="line"><span>${short(d)}/${d.slice(0,4)}</span><b>${nf(v)} ${unit}</b></div>`).join("")}</div>`:empty("Đánh dấu xong một set để xem biểu đồ.")))}
@@ -145,7 +216,10 @@ async function handlePhoto(file){if(!file)return;const err=$("#photoerror"),save
 function calendar(){open("calendar","Nhắc qua ứng dụng lịch",`<p>Chọn giờ rồi mở tệp trong ứng dụng lịch trên điện thoại.</p>${sel("alarm","Nhắc",K().mode==="PSMF"?["Kẽm + vitamin D và dầu cá hằng ngày","Magie riêng ngày "+short(date)]:["Kẽm + vitamin D và dầu cá hằng ngày"],"")}<label class="field">Buổi sáng<input id="am" type="time" value="08:00"></label><label class="field">Buổi tối / magie<input id="pm" type="time" value="20:00"></label>${btn("export","Tải tệp lịch","")}`)}
 function exportCal(){const mg=$('[data-choice="alarm"]').selectedIndex===1,stamp=new Date().toISOString().replace(/[-:]/g,"").replace(/\.\d{3}/,""),d=date.replaceAll("-","");let a=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//FitLog//VI"];for(const [name,time,id] of mg?[["Magie",$("#pm").value,d]]:[["Kẽm + vitamin D",$("#am").value,"am"],["Dầu cá",$("#pm").value,"pm"]]){if(!time)return toast("Chọn giờ nhắc");a.push("BEGIN:VEVENT","UID:fitlog-"+id+"@private","DTSTAMP:"+stamp,"DTSTART:"+d+"T"+time.replace(":","")+"00","DURATION:PT5M","SUMMARY:FitLog · "+name,...(mg?[]:["RRULE:FREQ=DAILY"]),"BEGIN:VALARM","TRIGGER:PT0M","ACTION:DISPLAY","DESCRIPTION:"+name,"END:VALARM","END:VEVENT")}a.push("END:VCALENDAR");let link=document.createElement("a");link.href=URL.createObjectURL(new Blob([a.join("\r\n")+"\r\n"],{type:"text/calendar"}));link.download="FitLog-"+(mg?date:"hang-ngay")+".ics";link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1500)}
 document.addEventListener("click",e=>{const nav=e.target.closest("[data-tab]");if(nav)return navigate(nav.dataset.tab);const el=e.target.closest("[data-act]");if(!el)return;const a=el.dataset.act,v=el.dataset.val||"",d=K();
-if(a==="close")return close();if(a==="day"||a==="week"){date=a==="day"?v:shift(date,+v);render();void garminRefresh();return}if(a==="metric"){metric=v;render();return}if(!ready){toast("Đang mở nhật ký…");return}
+if(a==="signin"){void signInGoogle();return}
+if(a==="signout"){void signOut();return}
+if(a==="retry"){ready?flush():load();return}
+if(a==="close")return close();if(a==="day"||a==="week"){date=a==="day"?v:shift(date,+v);render();void garminRefresh();return}if(a==="metric"){metric=v;render();return}if(!user){toast("Đăng nhập Google để bắt đầu");return}if(!ready){toast("Đang mở nhật ký…");return}
 if(a==="garminopen")return garminConnect();
 if(a==="garminrefresh"){void garminRefresh(true);return}
 if(a==="garmindisconnect"){if(confirm("Ngắt kết nối Garmin khỏi FitLog?")){fetch("/api/garmin/connect",{method:"DELETE"}).then(r=>{if(!r.ok)throw Error();garminConnected=false;garminDataByDate={};garminStamp={};garminError="";render();toast("Đã ngắt kết nối")}).catch(()=>toast("Chưa ngắt được kết nối."))}return}
@@ -165,8 +239,27 @@ document.addEventListener("change",e=>{let t=e.target;if(t.id==="date"&&t.value)
 document.addEventListener("input",e=>{const t=e.target;if(!t.dataset.f||dlg!=="log")return;const w=modalW(),s=w.lifts[+t.dataset.i].sets[+t.dataset.k],f=t.dataset.f;if(!(f==="kg"?/^\d{0,4}([.,]\d{0,2})?$/:/^\d{0,3}$/).test(t.value)){t.value=s[f];return}edit(()=>{s[f]=t.value;s.done=false});let b=t.parentElement.querySelector("button");b.classList.remove("on");b.setAttribute("aria-pressed","false");$("#logtotal").textContent=done(w).length+" set đã ghi · "+nf(vol(done(w)))+" kg volume"});
 document.addEventListener("focusin",e=>{if(e.target.dataset?.f)e.target.select()});
 document.addEventListener("submit",async e=>{e.preventDefault();const f=e.target;if(f.id==="garminform"){const input=$("#garminKey"),button=$("#garminSave"),err=$("#garminError");button.disabled=true;err.textContent="Đang xác minh với Garmin…";try{const r=await fetch("/api/garmin/connect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key:input.value.trim()})});const result=await r.json();if(!r.ok)throw Error(result.error||"Chưa bật backend Garmin trên bản static.");input.value="";garminConnected=true;close();await garminRefresh();}catch(error){err.textContent=error.message||"Chưa kết nối được Garmin.";}finally{button.disabled=false;}return}if(f.id==="stepform"){edit(d=>d.steps=$("#steps").value===""?null:Number($("#steps").value));return close()}if(f.id==="sportform"){let s={id:f.dataset.id,name:$('[data-choice="sport"]').value,minutes:Number($("#minutes").value)};edit(d=>d.sports=[...d.sports.filter(x=>x.id!==s.id),s]);return close()}
-if(f.id==="mealform"){const b=$("#savemeal"),err=$("#photoerror"),m={id:mealId,type:$('[data-choice="mealtype"]').value,time:$("#mealtime").value,name:$("#mealname").value.trim(),photo:photoId};if(!m.name&&!m.photo)return err.textContent="Thêm ảnh hoặc tên món.";b.disabled=true;try{if(newImage){await savePhotoBlob(m.photo,newImage);}edit(d=>d.meals=[...d.meals.filter(x=>x.id!==m.id),m]);close();toast("Đã ghi bữa ăn")}catch{err.textContent="Chưa lưu được ảnh trên trình duyệt.";b.disabled=false}}});
-tab=location.hash.slice(1) in tabs?location.hash.slice(1):"home";render();load().then(garminStatus);
+if(f.id==="mealform"){const b=$("#savemeal"),err=$("#photoerror"),m={id:mealId,type:$('[data-choice="mealtype"]').value,time:$("#mealtime").value,name:$("#mealname").value.trim(),photo:photoId};if(!m.name&&!m.photo)return err.textContent="Thêm ảnh hoặc tên món.";b.disabled=true;try{if(newImage){const p=photoPath(date,m.photo);const {error}=await sb.storage.from("meal-photos").upload(p,newImage,{contentType:"image/jpeg",upsert:true});if(error)throw error;photoUrls[p]=URL.createObjectURL(newImage);}edit(d=>d.meals=[...d.meals.filter(x=>x.id!==m.id),m]);close();toast("Đã ghi bữa ăn")}catch{err.textContent="Chưa lưu được ảnh. Kiểm tra mạng rồi thử lại.";b.disabled=false}}});
 
+tab=location.hash.slice(1) in tabs?location.hash.slice(1):"home";
+render();
+
+sb.auth.getSession().then(({data:{session}})=>{
+  user=session?.user||null;
+  authChecked=true;
+  if(user){void load();void garminStatus();}
+  else render();
+});
+
+sb.auth.onAuthStateChange((_event,session)=>{
+  const nextUser=session?.user||null;
+  const changed=(nextUser?.id||null)!==(user?.id||null);
+  user=nextUser;
+  authChecked=true;
+  if(changed){
+    if(user){void load();void garminStatus();}
+    else{scope="";days={};queue={};photoUrls={};ready=false;render();}
+  }
+});
 
 setInterval(()=>{if(document.visibilityState==="visible" && garminConnected)void garminRefresh();},300000);
